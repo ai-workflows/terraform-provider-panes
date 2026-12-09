@@ -22,9 +22,16 @@ import (
 // `roles/run.invoker` granted to `allUsers` accepts any valid identity
 // token. For non-Cloud-Run URLs (Tailscale internal, dev), no token is
 // added — proxy-router enforces auth differently in those cases.
+//
+// Per-caller auth: when Token is set (a workload or AIS identity token that
+// proxy-router's caller list accepts, from proxy_router_token or
+// PROXY_ROUTER_TOKEN), it is sent as Bearer and replaces the Cloud Run
+// identity token. The token is never logged.
 type ProxyRouterClient struct {
 	BaseURL    string
 	HTTPClient *http.Client
+	// Token is an optional caller token for proxy-router's per-caller auth.
+	Token string
 
 	tokenMu      sync.Mutex
 	cachedToken  string
@@ -38,6 +45,12 @@ func NewProxyRouter(baseURL string) *ProxyRouterClient {
 			Timeout: 30 * time.Second,
 		},
 	}
+}
+
+// WithToken sets the caller token and returns the client.
+func (c *ProxyRouterClient) WithToken(token string) *ProxyRouterClient {
+	c.Token = strings.TrimSpace(token)
+	return c
 }
 
 func (c *ProxyRouterClient) isCloudRun() bool {
@@ -110,7 +123,9 @@ func (c *ProxyRouterClient) ListAccounts(ctx context.Context) ([]ProxyRouterAcco
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if c.isCloudRun() {
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	} else if c.isCloudRun() {
 		token, err := c.mintIdToken(ctx)
 		if err != nil {
 			// Fall through with no token; if proxy-router rejects, we get

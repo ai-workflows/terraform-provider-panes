@@ -42,6 +42,7 @@ type PanesProviderModel struct {
 	AISAPIURL                types.String `tfsdk:"ais_api_url"`
 	AISAdminToken            types.String `tfsdk:"ais_admin_token"`
 	ProxyRouterURL           types.String `tfsdk:"proxy_router_url"`
+	ProxyRouterToken         types.String `tfsdk:"proxy_router_token"`
 }
 
 func New(version string) func() provider.Provider {
@@ -115,6 +116,11 @@ func (p *PanesProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp
 			"proxy_router_url": schema.StringAttribute{
 				Description: "Proxy-router service URL (for the panes_subscription data source). Used to look up seat inventory directly instead of going through the Panes /api/subscriptions façade. Can also be set with PROXY_ROUTER_URL. When the URL ends in .run.app, the client mints a Google ID token via the GCE metadata server for Cloud Run IAM auth.",
 				Optional:    true,
+			},
+			"proxy_router_token": schema.StringAttribute{
+				Description: "Caller token (Bearer) for proxy-router's per-caller auth, for example an AIS identity token for an identity on the router's caller list. Can also be set with PROXY_ROUTER_TOKEN. When set it is sent instead of the Cloud Run identity token. Required once proxy-router enforces caller auth.",
+				Optional:    true,
+				Sensitive:   true,
 			},
 		},
 	}
@@ -240,7 +246,11 @@ func (p *PanesProvider) Configure(ctx context.Context, req provider.ConfigureReq
 
 	var proxyClient *client.ProxyRouterClient
 	if proxyURL != "" {
-		proxyClient = client.NewProxyRouter(proxyURL)
+		proxyToken := os.Getenv("PROXY_ROUTER_TOKEN")
+		if !config.ProxyRouterToken.IsNull() {
+			proxyToken = config.ProxyRouterToken.ValueString()
+		}
+		proxyClient = client.NewProxyRouter(proxyURL).WithToken(proxyToken)
 	}
 
 	if panesClient == nil && fleetClient == nil && orchClient == nil && aisClient == nil && proxyClient == nil {
