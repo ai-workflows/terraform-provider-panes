@@ -26,10 +26,15 @@ import (
 // Per-caller auth: when Token is set (a workload or AIS identity token that
 // proxy-router's caller list accepts, from proxy_router_token or
 // PROXY_ROUTER_TOKEN), it is sent as Bearer and replaces the Cloud Run
-// identity token. The token is never logged.
+// identity token; on a Cloud Run URL the Google identity token moves to
+// X-Serverless-Authorization so Cloud Run IAM still passes. The ID token fetch
+// is bounded (5 s); if it fails the request goes out with the caller token only.
+// Tokens are never logged.
 type ProxyRouterClient struct {
 	BaseURL    string
 	HTTPClient *http.Client
+	// MetadataURL overrides the GCE metadata identity endpoint (tests only).
+	MetadataURL string
 	// Token is an optional caller token for proxy-router's per-caller auth.
 	Token string
 
@@ -73,11 +78,11 @@ func (c *ProxyRouterClient) mintIdToken(ctx context.Context) (string, error) {
 		return c.cachedToken, nil
 	}
 
-	audience := url.QueryEscape(c.BaseURL)
-	mdURL := fmt.Sprintf(
-		"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=%s",
-		audience,
-	)
+	base := c.MetadataURL
+	if base == "" {
+		base = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity"
+	}
+	mdURL := fmt.Sprintf("%s?audience=%s", base, url.QueryEscape(c.BaseURL))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mdURL, nil)
 	if err != nil {
@@ -124,7 +129,14 @@ func (c *ProxyRouterClient) ListAccounts(ctx context.Context) ([]ProxyRouterAcco
 	}
 	req.Header.Set("Accept", "application/json")
 	if c.Token != "" {
+		// The router's caller auth reads only Authorization. Cloud Run IAM still needs the Google
+		// identity token on a run.app URL; it reads it from X-Serverless-Authorization instead.
 		req.Header.Set("Authorization", "Bearer "+c.Token)
+		if c.isCloudRun() {
+			if idToken, err := c.mintIdToken(ctx); err == nil && idToken != "" {
+				req.Header.Set("X-Serverless-Authorization", "Bearer "+idToken)
+			}
+		}
 	} else if c.isCloudRun() {
 		token, err := c.mintIdToken(ctx)
 		if err != nil {
