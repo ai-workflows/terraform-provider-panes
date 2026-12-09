@@ -22,9 +22,21 @@ import (
 // `roles/run.invoker` granted to `allUsers` accepts any valid identity
 // token. For non-Cloud-Run URLs (Tailscale internal, dev), no token is
 // added — proxy-router enforces auth differently in those cases.
+//
+// Per-caller auth: when Token is set (a workload or AIS identity token that
+// proxy-router's caller list accepts, from proxy_router_token or
+// PROXY_ROUTER_TOKEN), it is sent as Bearer and replaces the Cloud Run
+// identity token; on a Cloud Run URL the Google identity token moves to
+// X-Serverless-Authorization so Cloud Run IAM still passes. The ID token fetch
+// is bounded (5 s); if it fails the request goes out with the caller token only.
+// Tokens are never logged.
 type ProxyRouterClient struct {
 	BaseURL    string
 	HTTPClient *http.Client
+	// MetadataURL overrides the GCE metadata identity endpoint (tests only).
+	MetadataURL string
+	// Token is an optional caller token for proxy-router's per-caller auth.
+	Token string
 
 	tokenMu      sync.Mutex
 	cachedToken  string
@@ -38,6 +50,12 @@ func NewProxyRouter(baseURL string) *ProxyRouterClient {
 			Timeout: 30 * time.Second,
 		},
 	}
+}
+
+// WithToken sets the caller token and returns the client.
+func (c *ProxyRouterClient) WithToken(token string) *ProxyRouterClient {
+	c.Token = strings.TrimSpace(token)
+	return c
 }
 
 func (c *ProxyRouterClient) isCloudRun() bool {
@@ -60,11 +78,11 @@ func (c *ProxyRouterClient) mintIdToken(ctx context.Context) (string, error) {
 		return c.cachedToken, nil
 	}
 
-	audience := url.QueryEscape(c.BaseURL)
-	mdURL := fmt.Sprintf(
-		"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=%s",
-		audience,
-	)
+	base := c.MetadataURL
+	if base == "" {
+		base = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity"
+	}
+	mdURL := fmt.Sprintf("%s?audience=%s", base, url.QueryEscape(c.BaseURL))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mdURL, nil)
 	if err != nil {
@@ -110,7 +128,16 @@ func (c *ProxyRouterClient) ListAccounts(ctx context.Context) ([]ProxyRouterAcco
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if c.isCloudRun() {
+	if c.Token != "" {
+		// The router's caller auth reads only Authorization. Cloud Run IAM still needs the Google
+		// identity token on a run.app URL; it reads it from X-Serverless-Authorization instead.
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+		if c.isCloudRun() {
+			if idToken, err := c.mintIdToken(ctx); err == nil && idToken != "" {
+				req.Header.Set("X-Serverless-Authorization", "Bearer "+idToken)
+			}
+		}
+	} else if c.isCloudRun() {
 		token, err := c.mintIdToken(ctx)
 		if err != nil {
 			// Fall through with no token; if proxy-router rejects, we get
