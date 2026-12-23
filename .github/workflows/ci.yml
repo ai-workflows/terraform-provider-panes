@@ -8,7 +8,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: gcp-ubuntu-24-04
     steps:
       - uses: actions/checkout@v4
 
@@ -23,7 +23,7 @@ jobs:
         run: go test -v -short ./...
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: gcp-ubuntu-24-04
     steps:
       - uses: actions/checkout@v4
 
